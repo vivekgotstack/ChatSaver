@@ -75,6 +75,8 @@ jobs:
           npx playwright install --with-deps
 
       - name: Start Frontend
+        env:
+          NODE_OPTIONS: --import=./tests/fixtures/mock-chatgpt-share.mjs
         run: |
           cd frontend
           nohup npm run dev > ../frontend.log 2>&1 &

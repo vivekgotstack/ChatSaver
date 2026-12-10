@@ -1,13 +1,16 @@
 import "server-only";
 
 import { unflatten } from "devalue";
-import type { NormalizedConversation } from "@/domain/models";
+import type { NormalizedConversation, NormalizedMessage } from "@/domain/models";
+import { normalizeChatMarkdown } from "@/lib/import/chat-markdown";
 import { normalizeChatGptConversation } from "@/lib/import/chatgpt";
+import { toMarkdownText } from "@/lib/plain-text";
 
 const MAX_PAGE_BYTES = 12 * 1024 * 1024;
 const SHARE_PATH = /^\/share\/([a-zA-Z0-9_-]{16,128})\/?$/;
 const STREAM_CHUNK =
   /__reactRouterContext\.streamController\.enqueue\(("(?:\\.|[^"\\])*")\)/g;
+const EMBEDDED_DATA = /<script\b[^>]*\sid\s*=\s*(["'])__WEB_MOBILE_DATA__\1[^>]*>([\s\S]*?)<\/script\s*>/i;
 
 type JsonObject = Record<string, unknown>;
 
@@ -100,7 +103,7 @@ function findConversation(root: unknown): JsonObject | undefined {
   return undefined;
 }
 
-function conversationFromHtml(html: string): NormalizedConversation | undefined {
+function conversationFromStream(html: string): NormalizedConversation | undefined {
   for (const match of html.matchAll(STREAM_CHUNK)) {
     let chunk: string;
     try {
@@ -123,6 +126,44 @@ function conversationFromHtml(html: string): NormalizedConversation | undefined 
   return undefined;
 }
 
+function conversationFromEmbeddedData(html: string, shareId: string): NormalizedConversation | undefined {
+  const match = EMBEDDED_DATA.exec(html);
+  if (!match) return undefined;
+
+  let data: unknown;
+  try {
+    data = JSON.parse(match[2]);
+  } catch {
+    return undefined;
+  }
+
+  if (!isObject(data) || !isObject(data.conversation)) return undefined;
+  const { title, messages: sourceMessages } = data.conversation;
+  if (!Array.isArray(sourceMessages)) return undefined;
+
+  const messages: NormalizedMessage[] = [];
+  for (const message of sourceMessages) {
+    if (!isObject(message) || (message.role !== "user" && message.role !== "assistant")) continue;
+    if (typeof message.content !== "string") continue;
+    const content = normalizeChatMarkdown(toMarkdownText(message.content));
+    if (!content) continue;
+
+    messages.push({
+      externalId: typeof message.id === "string" ? message.id : undefined,
+      parentExternalId: messages.at(-1)?.externalId,
+      role: message.role,
+      content,
+    });
+  }
+
+  if (!messages.some((message) => message.role === "user")) return undefined;
+  return {
+    externalId: shareId,
+    title: (typeof title === "string" && title.trim()) || "Imported ChatGPT conversation",
+    messages,
+  };
+}
+
 export async function readChatGptShareLink(input: string): Promise<NormalizedConversation> {
   const shareUrl = normalizeShareUrl(input);
   const response = await fetch(shareUrl, {
@@ -132,6 +173,10 @@ export async function readChatGptShareLink(input: string): Promise<NormalizedCon
     headers: {
       accept: "text/html,application/xhtml+xml",
       "accept-language": "en-US,en;q=0.9",
+      // The default fetch metadata can return a link preview without messages.
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      "sec-fetch-site": "none",
       "user-agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
     },
@@ -150,7 +195,8 @@ export async function readChatGptShareLink(input: string): Promise<NormalizedCon
   const html = await response.text();
   if (html.length > MAX_PAGE_BYTES) throw new Error("This shared chat is too large to import.");
 
-  const conversation = conversationFromHtml(html);
+  const conversation = conversationFromStream(html)
+    ?? conversationFromEmbeddedData(html, shareUrl.pathname.slice("/share/".length));
   if (!conversation) {
     throw new Error(
       "ChatSaver could not read this link. Confirm it opens publicly without signing in.",
