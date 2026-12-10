@@ -27,6 +27,10 @@ public class WebSocketConfiguration implements WebSocketConfigurer {
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(handler, "/ws/sync")
                 .addInterceptors(handshakeInterceptor)
-                .setAllowedOrigins(webOrigin);
+                .setAllowedOrigins(
+                        webOrigin,
+                        "http://tauri.localhost",
+                        "tauri://localhost"
+                );
     }
 }

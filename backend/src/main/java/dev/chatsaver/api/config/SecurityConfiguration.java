@@ -58,6 +58,13 @@ public class SecurityConfiguration {
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        CorsConfiguration socketConfig = new CorsConfiguration(configuration);
+        socketConfig.setAllowedOrigins(List.of(
+                webOrigin,
+                "http://tauri.localhost",
+                "tauri://localhost"
+        ));
+        source.registerCorsConfiguration("/ws/**", socketConfig);
         source.registerCorsConfiguration("/**", configuration);
         return source;
     }
